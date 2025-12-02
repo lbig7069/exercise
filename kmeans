@@ -1,0 +1,93 @@
+"""
+kmeans_core.py
+- 자체 k-means 구현 (random init / kmeans++ / user-supplied)
+- 거리(metric): euclidean, manhattan, cosine
+- iteration history (centers, assignments, inertia)
+"""
+import numpy as np
+
+def pairwise_distances(X, Y, metric="euclidean"):
+    if metric == "euclidean":
+        XX = np.sum(X**2, axis=1)[:, None]
+        YY = np.sum(Y**2, axis=1)[None, :]
+        D2 = XX + YY - 2 * X.dot(Y.T)
+        D2 = np.maximum(D2, 0.0)
+        return np.sqrt(D2)
+    elif metric == "manhattan":
+        return np.sum(np.abs(X[:, None, :] - Y[None, :, :]), axis=2)
+    elif metric == "cosine":
+        Xn = X / np.linalg.norm(X, axis=1, keepdims=True).clip(1e-12)
+        Yn = Y / np.linalg.norm(Y, axis=1, keepdims=True).clip(1e-12)
+        return 1.0 - np.dot(Xn, Yn.T)
+    else:
+        raise ValueError(f"Unknown metric: {metric}")
+
+def init_centroids(X, k, method="random", random_state=None, user_centroids=None):
+    rng = np.random.RandomState(random_state)
+    n_samples = X.shape[0]
+    if method == "random":
+        ids = rng.choice(n_samples, size=k, replace=False)
+        return X[ids].copy()
+    elif method == "kmeans++":
+        centers = np.empty((k, X.shape[1]), dtype=float)
+        idx = rng.randint(0, n_samples)
+        centers[0] = X[idx]
+        closest_dist_sq = pairwise_distances(X, centers[:1], metric="euclidean").ravel() ** 2
+        for c in range(1, k):
+            probs = closest_dist_sq / closest_dist_sq.sum()
+            idx = rng.choice(n_samples, p=probs)
+            centers[c] = X[idx]
+            dist_sq_new = pairwise_distances(X, centers[c:c+1], metric="euclidean").ravel() ** 2
+            closest_dist_sq = np.minimum(closest_dist_sq, dist_sq_new)
+        return centers
+    elif method == "user":
+        if user_centroids is None:
+            raise ValueError("user_centroids is required for method='user'")
+        c = np.asarray(user_centroids, dtype=float)
+        if c.shape[0] != k:
+            raise ValueError("user_centroids must have shape (k, n_features)")
+        return c.copy()
+    else:
+        raise ValueError(f"Unknown init method: {method}")
+
+def compute_inertia(X, centers, labels, metric="euclidean"):
+    d = pairwise_distances(X, centers, metric=metric)
+    return np.sum((d[np.arange(d.shape[0]), labels])**2)
+
+def kmeans(X, k, init="kmeans++", metric="euclidean", max_iter=300, tol=1e-4,
+           random_state=None, user_centroids=None, record_history=True):
+    X = np.asarray(X, dtype=float)
+    n_samples, n_features = X.shape
+    centers = init_centroids(X, k, method=init, random_state=random_state, user_centroids=user_centroids)
+    history = []
+    labels = np.full(n_samples, -1, dtype=int)
+    for it in range(max_iter):
+        dists = pairwise_distances(X, centers, metric=metric)
+        new_labels = np.argmin(dists, axis=1)
+        empty = set(range(k)) - set(new_labels.tolist())
+        if empty:
+            rng = np.random.RandomState(None if random_state is None else random_state + it + 1)
+            for e in empty:
+                centers[e] = X[rng.randint(0, n_samples)]
+            dists = pairwise_distances(X, centers, metric=metric)
+            new_labels = np.argmin(dists, axis=1)
+        new_centers = np.zeros_like(centers)
+        for ci in range(k):
+            members = X[new_labels == ci]
+            if len(members) == 0:
+                new_centers[ci] = centers[ci]
+            else:
+                new_centers[ci] = members.mean(axis=0)
+        inertia = compute_inertia(X, new_centers, new_labels, metric=metric)
+        if record_history:
+            history.append({
+                "centers": new_centers.copy(),
+                "labels": new_labels.copy(),
+                "inertia": float(inertia)
+            })
+        center_shift = np.linalg.norm(new_centers - centers)
+        centers = new_centers
+        labels = new_labels
+        if center_shift <= tol:
+            break
+    return centers, labels, history
